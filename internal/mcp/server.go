@@ -450,6 +450,26 @@ func toolError(err error) toolResult {
 	}
 }
 
+func reviewToolProperties(specific map[string]any) map[string]any {
+	props := map[string]any{
+		"criteria":             map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		"plan":                 map[string]any{"type": "object"},
+		"verification_results": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		"pre_refactor_patch":   map[string]any{"type": "string"},
+		"is_re_review":         map[string]any{"type": "boolean"},
+		"extra_instructions":   map[string]any{"type": "string"},
+		"workdir":              map[string]any{"type": "string"},
+		"provider":             map[string]any{"type": "string"},
+		"providers_file":       map[string]any{"type": "string"},
+		"allow_remote":         map[string]any{"type": "boolean"},
+		"audit_jsonl":          map[string]any{"type": "string"},
+	}
+	for k, v := range specific {
+		props[k] = v
+	}
+	return props
+}
+
 func toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
@@ -458,24 +478,13 @@ func toolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"patch"},
-				"properties": map[string]any{
-					"patch":                map[string]any{"type": "string", "description": "Unified diff content to review."},
-					"base_ref":             map[string]any{"type": "string"},
-					"head_ref":             map[string]any{"type": "string"},
-					"files":                map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"truncated":            map[string]any{"type": "boolean"},
-					"criteria":             map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-					"plan":                 map[string]any{"type": "object"},
-					"verification_results": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-					"pre_refactor_patch":   map[string]any{"type": "string"},
-					"is_re_review":         map[string]any{"type": "boolean"},
-					"extra_instructions":   map[string]any{"type": "string"},
-					"workdir":              map[string]any{"type": "string"},
-					"provider":             map[string]any{"type": "string"},
-					"providers_file":       map[string]any{"type": "string"},
-					"allow_remote":         map[string]any{"type": "boolean"},
-					"audit_jsonl":          map[string]any{"type": "string"},
-				},
+				"properties": reviewToolProperties(map[string]any{
+					"patch":     map[string]any{"type": "string", "description": "Unified diff content to review."},
+					"base_ref":  map[string]any{"type": "string"},
+					"head_ref":  map[string]any{"type": "string"},
+					"files":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"truncated": map[string]any{"type": "boolean"},
+				}),
 			},
 		},
 		{
@@ -483,24 +492,13 @@ func toolDefinitions() []map[string]any {
 			"description": "Collect a diff from a local git repository and return a structured review verdict JSON object.",
 			"inputSchema": map[string]any{
 				"type": "object",
-				"properties": map[string]any{
-					"repo":                 map[string]any{"type": "string", "description": "Path to the git repository."},
-					"base":                 map[string]any{"type": "string"},
-					"head":                 map[string]any{"type": "string"},
-					"staged":               map[string]any{"type": "boolean"},
-					"max_bytes":            map[string]any{"type": "integer"},
-					"criteria":             map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-					"plan":                 map[string]any{"type": "object"},
-					"verification_results": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-					"pre_refactor_patch":   map[string]any{"type": "string"},
-					"is_re_review":         map[string]any{"type": "boolean"},
-					"extra_instructions":   map[string]any{"type": "string"},
-					"workdir":              map[string]any{"type": "string"},
-					"provider":             map[string]any{"type": "string"},
-					"providers_file":       map[string]any{"type": "string"},
-					"allow_remote":         map[string]any{"type": "boolean"},
-					"audit_jsonl":          map[string]any{"type": "string"},
-				},
+				"properties": reviewToolProperties(map[string]any{
+					"repo":      map[string]any{"type": "string", "description": "Path to the git repository."},
+					"base":      map[string]any{"type": "string"},
+					"head":      map[string]any{"type": "string"},
+					"staged":    map[string]any{"type": "boolean"},
+					"max_bytes": map[string]any{"type": "integer"},
+				}),
 			},
 		},
 		{

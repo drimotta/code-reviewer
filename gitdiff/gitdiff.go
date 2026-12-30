@@ -117,13 +117,9 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 
 func collectStaged(ctx context.Context, root string) (Result, error) {
 	sha := tryResolveCommitSHA(ctx, root, "HEAD")
-	patch, err := gitOutput(ctx, root, "diff", "--no-ext-diff", "--no-color", "--cached")
+	patch, files, err := gitDiffAndFiles(ctx, root, "staged", "--cached")
 	if err != nil {
-		return Result{}, fmt.Errorf("collect staged diff: %w", err)
-	}
-	files, err := gitNullList(ctx, root, "diff", "--no-ext-diff", "--name-only", "-z", "--cached")
-	if err != nil {
-		return Result{}, fmt.Errorf("list staged files: %w", err)
+		return Result{}, err
 	}
 	return Result{
 		Patch:   patch,
@@ -143,13 +139,9 @@ func collectRange(ctx context.Context, root, base, head string) (Result, error) 
 		return Result{}, fmt.Errorf("resolve head ref %q: %w", head, err)
 	}
 	rangeSpec := base + ".." + head
-	patch, err := gitOutput(ctx, root, "diff", "--no-ext-diff", "--no-color", rangeSpec)
+	patch, files, err := gitDiffAndFiles(ctx, root, rangeSpec, rangeSpec)
 	if err != nil {
-		return Result{}, fmt.Errorf("collect diff %s: %w", rangeSpec, err)
-	}
-	files, err := gitNullList(ctx, root, "diff", "--no-ext-diff", "--name-only", "-z", rangeSpec)
-	if err != nil {
-		return Result{}, fmt.Errorf("list files for %s: %w", rangeSpec, err)
+		return Result{}, err
 	}
 	return Result{
 		Patch:   patch,
@@ -167,38 +159,26 @@ func collectWorktree(ctx context.Context, root string) (Result, error) {
 	var files []string
 
 	if sha != "" {
-		patch, err := gitOutput(ctx, root, "diff", "--no-ext-diff", "--no-color", "HEAD")
+		patch, tracked, err := gitDiffAndFiles(ctx, root, "working tree", "HEAD")
 		if err != nil {
-			return Result{}, fmt.Errorf("collect working tree diff: %w", err)
+			return Result{}, err
 		}
 		buf.WriteString(patch)
-		tracked, err := gitNullList(ctx, root, "diff", "--no-ext-diff", "--name-only", "-z", "HEAD")
-		if err != nil {
-			return Result{}, fmt.Errorf("list working tree files: %w", err)
-		}
 		files = append(files, tracked...)
 	} else {
 		// Unborn repository (no commits yet): combine staged and unstaged diffs.
-		cached, err := gitOutput(ctx, root, "diff", "--no-ext-diff", "--no-color", "--cached")
+		cached, cachedFiles, err := gitDiffAndFiles(ctx, root, "staged", "--cached")
 		if err != nil {
-			return Result{}, fmt.Errorf("collect staged diff: %w", err)
+			return Result{}, err
 		}
 		buf.WriteString(cached)
-		cachedFiles, err := gitNullList(ctx, root, "diff", "--no-ext-diff", "--name-only", "-z", "--cached")
-		if err != nil {
-			return Result{}, fmt.Errorf("list staged files: %w", err)
-		}
 		files = append(files, cachedFiles...)
 
-		unstaged, err := gitOutput(ctx, root, "diff", "--no-ext-diff", "--no-color")
+		unstaged, unstagedFiles, err := gitDiffAndFiles(ctx, root, "unstaged")
 		if err != nil {
-			return Result{}, fmt.Errorf("collect unstaged diff: %w", err)
+			return Result{}, err
 		}
 		appendWithNewline(&buf, unstaged)
-		unstagedFiles, err := gitNullList(ctx, root, "diff", "--no-ext-diff", "--name-only", "-z")
-		if err != nil {
-			return Result{}, fmt.Errorf("list unstaged files: %w", err)
-		}
 		files = append(files, unstagedFiles...)
 	}
 
@@ -222,6 +202,22 @@ func collectWorktree(ctx context.Context, root string) (Result, error) {
 		BaseSHA: sha,
 		Files:   files,
 	}, nil
+}
+
+// gitDiffAndFiles collects both the unified patch and NUL-delimited file list
+// for a single git diff invocation so diff flags stay consistent across modes.
+func gitDiffAndFiles(ctx context.Context, root, label string, extraArgs ...string) (string, []string, error) {
+	patchArgs := append([]string{"diff", "--no-ext-diff", "--no-color"}, extraArgs...)
+	patch, err := gitOutput(ctx, root, patchArgs...)
+	if err != nil {
+		return "", nil, fmt.Errorf("collect %s diff: %w", label, err)
+	}
+	fileArgs := append([]string{"diff", "--no-ext-diff", "--name-only", "-z"}, extraArgs...)
+	files, err := gitNullList(ctx, root, fileArgs...)
+	if err != nil {
+		return "", nil, fmt.Errorf("list %s files: %w", label, err)
+	}
+	return patch, files, nil
 }
 
 // gitToplevel validates that repo is inside a git working tree and returns the

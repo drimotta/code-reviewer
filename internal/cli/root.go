@@ -120,18 +120,16 @@ func newReviewCmd(shared *ProviderOptions, deps Dependencies) *cobra.Command {
 		Use:   "review",
 		Short: "Review a git diff or raw patch and emit a structured verdict",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			format = strings.ToLower(strings.TrimSpace(format))
-			if format != "md" && format != "json" {
-				return fmt.Errorf("unsupported --format %q (expected md or json)", format)
+			var err error
+			format, err = normalizeFormat(format)
+			if err != nil {
+				return err
 			}
 			if diffSource != "" && (staged || base != "" || head != "") {
 				return fmt.Errorf("cannot combine --diff with --staged, --base, or --head")
 			}
 
-			ctx := cmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
+			ctx := commandContext(cmd)
 
 			diff, workdir, err := loadReviewDiff(ctx, cmd.InOrStdin(), diffSource, gitdiff.Options{
 				Repo:   repo,
@@ -226,10 +224,7 @@ func newMCPCmd(shared *ProviderOptions, deps Dependencies) *cobra.Command {
 		Use:   "mcp",
 		Short: "Run the line-delimited JSON-RPC 2.0 stdio MCP server",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
+			ctx := commandContext(cmd)
 			srv := mcp.NewServer(mcp.Options{
 				DefaultProvider: shared.Provider,
 				ProvidersFile:   shared.ProvidersFile,
@@ -262,14 +257,12 @@ func newDoctorCmd(shared *ProviderOptions, deps Dependencies) *cobra.Command {
 		Use:   "doctor",
 		Short: "Validate provider configuration, privacy policy, and connectivity",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			format = strings.ToLower(strings.TrimSpace(format))
-			if format != "md" && format != "json" {
-				return fmt.Errorf("unsupported --format %q (expected md or json)", format)
+			var err error
+			format, err = normalizeFormat(format)
+			if err != nil {
+				return err
 			}
-			ctx := cmd.Context()
-			if ctx == nil {
-				ctx = context.Background()
-			}
+			ctx := commandContext(cmd)
 			report, err := deps.DoctorFunc(ctx, *shared)
 			if err != nil {
 				return err
@@ -403,10 +396,7 @@ func loadVerificationResults(path string) ([]review.VerificationResult, error) {
 
 func writeVerdict(w io.Writer, v review.Verdict, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(w)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		return enc.Encode(v)
+		return writeJSON(w, v)
 	}
 
 	var b strings.Builder
@@ -474,10 +464,7 @@ func writeVerdict(w io.Writer, v review.Verdict, format string) error {
 
 func writeDoctorReport(w io.Writer, r config.DoctorReport, format string) error {
 	if format == "json" {
-		enc := json.NewEncoder(w)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		return enc.Encode(r)
+		return writeJSON(w, r)
 	}
 	status := "HEALTHY"
 	if !r.Healthy {
@@ -495,4 +482,26 @@ func writeDoctorReport(w io.Writer, r config.DoctorReport, format string) error 
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func normalizeFormat(raw string) (string, error) {
+	f := strings.ToLower(strings.TrimSpace(raw))
+	if f != "md" && f != "json" {
+		return "", fmt.Errorf("unsupported --format %q (expected md or json)", raw)
+	}
+	return f, nil
+}
+
+func commandContext(cmd *cobra.Command) context.Context {
+	if ctx := cmd.Context(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
