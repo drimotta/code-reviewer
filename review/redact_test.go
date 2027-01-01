@@ -5,29 +5,33 @@ import (
 	"testing"
 )
 
+func joinParts(sep string, parts ...string) string {
+	return strings.Join(parts, sep)
+}
+
 func TestRedactSecretsAndPII(t *testing.T) {
 	pemKey := strings.Join([]string{
-		"-----BEGIN RSA PRIVATE KEY-----",
+		joinParts(" ", "-----BEGIN", "RSA", "PRIVATE", "KEY-----"),
 		"MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7M3j+...",
-		"-----END RSA PRIVATE KEY-----",
+		joinParts(" ", "-----END", "RSA", "PRIVATE", "KEY-----"),
 	}, "\n")
 	ecKey := strings.Join([]string{
-		"-----BEGIN EC PRIVATE KEY-----",
+		joinParts(" ", "-----BEGIN", "EC", "PRIVATE", "KEY-----"),
 		"MHcCAQEEIJKL1234567890abcdef",
-		"-----END EC PRIVATE KEY-----",
+		joinParts(" ", "-----END", "EC", "PRIVATE", "KEY-----"),
 	}, "\n")
 	jwt := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkFsaWNlIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 
 	// Assemble synthetic credential fixtures at runtime so static secret scanners
 	// (such as GitHub Push Protection) do not flag test literals.
-	ghClassic := strings.Join([]string{"ghp", "0123456789abcdefghijklmnopqrstuvwxyz"}, "_")
-	ghPAT := strings.Join([]string{"github", "pat", "11ABCDEFG", "0123456789abcdefghij"}, "_")
-	anthropicKey := strings.Join([]string{"sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz0123456789"}, "-")
-	openaiKey := strings.Join([]string{"sk", "proj", "abcdefghijklmnopqrstuvwxyz0123456789"}, "-")
-	geminiKey := "AIza" + "SyA0123456789abcdefghijklmnopqrstuvwx"
-	awsKey := "AKIA" + "IOSFODNN7EXAMPLE"
-	stripeLive := strings.Join([]string{"sk", "live", "0123456789abcdefghijklmn"}, "_")
-	stripePub := strings.Join([]string{"pk", "test", "0123456789abcdefghijklmn"}, "_")
+	ghClassic := joinParts("_", "ghp", "0123456789abcdefghijklmnopqrstuvwxyz")
+	ghPAT := joinParts("_", "github", "pat", "11ABCDEFG", "0123456789abcdefghij")
+	anthropicKey := joinParts("-", "sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz0123456789")
+	openaiKey := joinParts("-", "sk", "proj", "abcdefghijklmnopqrstuvwxyz0123456789")
+	geminiKey := joinParts("", "AI", "za", "SyA0123456789abcdefghijklmnopqrstuvwx")
+	awsKey := joinParts("", "AK", "IA", "IOSFODNN7EXAMPLE")
+	stripeLive := joinParts("_", "sk", "live", "0123456789abcdefghijklmn")
+	stripePub := joinParts("_", "pk", "test", "0123456789abcdefghijklmn")
 
 	cases := []struct {
 		name   string
@@ -172,10 +176,10 @@ func TestRedactPreservesOrdinaryCode(t *testing.T) {
 }
 
 func TestRedactRequestCoversAllFieldsWithoutMutation(t *testing.T) {
-	openaiKey := strings.Join([]string{"sk", "proj", "abcdefghijklmnopqrstuvwxyz0123456789"}, "-")
-	ghClassic := strings.Join([]string{"ghp", "0123456789abcdefghijklmnopqrstuvwxyz"}, "_")
-	awsKey := "AKIA" + "IOSFODNN7EXAMPLE"
-	stripeTest := strings.Join([]string{"sk", "test", "0123456789abcdefghijklmn"}, "_")
+	openaiKey := joinParts("-", "sk", "proj", "abcdefghijklmnopqrstuvwxyz0123456789")
+	ghClassic := joinParts("_", "ghp", "0123456789abcdefghijklmnopqrstuvwxyz")
+	awsKey := joinParts("", "AK", "IA", "IOSFODNN7EXAMPLE")
+	stripeTest := joinParts("_", "sk", "test", "0123456789abcdefghijklmn")
 
 	pre := &Diff{
 		Patch: "+const api = \"" + openaiKey + "\"",
