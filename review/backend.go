@@ -176,11 +176,16 @@ func (b *ChatBackend) Invoke(ctx context.Context, inv Invocation) (Result, error
 // AgentOption configures an AgentBackend.
 type AgentOption func(*AgentBackend)
 
-// WithAgentModel attaches an optional model label to AgentBackend because
-// llm-connector/agent.Runner exposes Name() and LocalOnly() but not Model().
+// WithAgentModel overrides the model label reported by AgentBackend when model
+// is non-empty.
+//
+// NewAgentBackend automatically inherits runner.Model() when configured, so
+// empty overrides are ignored to avoid discarding the runner's configured model.
 func WithAgentModel(model string) AgentOption {
 	return func(b *AgentBackend) {
-		b.model = strings.TrimSpace(model)
+		if trimmed := strings.TrimSpace(model); trimmed != "" {
+			b.model = trimmed
+		}
 	}
 }
 
@@ -191,12 +196,17 @@ type AgentBackend struct {
 	model  string
 }
 
-// NewAgentBackend wraps runner as a read-only ModePlan Backend.
+// NewAgentBackend wraps runner as a read-only ModePlan Backend, automatically
+// populating its model label from runner.Model() when non-empty unless
+// overridden via WithAgentModel.
 func NewAgentBackend(runner *agent.Runner, opts ...AgentOption) (*AgentBackend, error) {
 	if runner == nil {
 		return nil, fmt.Errorf("agent backend requires a non-nil agent.Runner")
 	}
-	b := &AgentBackend{runner: runner}
+	b := &AgentBackend{
+		runner: runner,
+		model:  strings.TrimSpace(runner.Model()),
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(b)

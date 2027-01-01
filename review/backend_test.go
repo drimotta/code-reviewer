@@ -291,3 +291,57 @@ func TestAgentBackendUsesModePlanWorkdirAndSchema(t *testing.T) {
 		t.Errorf("unexpected content: %q", res.Content)
 	}
 }
+
+func TestAgentBackendPopulatesModelFromRunnerAndAllowsOverride(t *testing.T) {
+	runner, err := agent.NewGeneric(
+		agent.GenericConfig{
+			Name:         "agent-with-model",
+			Binary:       "fake-cli",
+			Model:        "gemini-2.5-pro",
+			ArgsTemplate: []string{"--mode", "{{mode}}"},
+			StdinMode:    true,
+			OutputParser: "json",
+			LocalOnly:    true,
+		},
+		agent.WithExec(func(_ context.Context, _, _, _ string, _ ...string) ([]byte, error) {
+			return []byte(`{"result":"ok"}`), nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewGeneric failed: %v", err)
+	}
+
+	// Without WithAgentModel, AgentBackend inherits runner.Model().
+	b, err := NewAgentBackend(runner)
+	if err != nil {
+		t.Fatalf("NewAgentBackend failed: %v", err)
+	}
+	if b.Model() != "gemini-2.5-pro" {
+		t.Fatalf("Model() = %q, want gemini-2.5-pro", b.Model())
+	}
+	res, err := b.Invoke(context.Background(), Invocation{UserPrompt: "diff"})
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	if res.Model != "gemini-2.5-pro" {
+		t.Errorf("res.Model = %q, want gemini-2.5-pro", res.Model)
+	}
+
+	// WithAgentModel("") preserves runner.Model() instead of clearing it.
+	bEmptyOpt, err := NewAgentBackend(runner, WithAgentModel("   "))
+	if err != nil {
+		t.Fatalf("NewAgentBackend(empty opt) failed: %v", err)
+	}
+	if bEmptyOpt.Model() != "gemini-2.5-pro" {
+		t.Errorf("Model() with blank WithAgentModel = %q, want gemini-2.5-pro", bEmptyOpt.Model())
+	}
+
+	// Non-empty WithAgentModel still overrides runner.Model().
+	bOverride, err := NewAgentBackend(runner, WithAgentModel("claude-sonnet"))
+	if err != nil {
+		t.Fatalf("NewAgentBackend(override) failed: %v", err)
+	}
+	if bOverride.Model() != "claude-sonnet" {
+		t.Errorf("Model() with override = %q, want claude-sonnet", bOverride.Model())
+	}
+}
