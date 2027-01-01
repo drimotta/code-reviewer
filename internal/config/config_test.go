@@ -277,10 +277,10 @@ func TestBuildBackendDispatchesAgentKinds(t *testing.T) {
 }
 
 func TestDoctorDiagnostics(t *testing.T) {
-	// Ollama health check hits /api/tags.
+	// Ollama health check hits /api/tags and verifies the configured model is pulled.
 	client := newStubHTTPClient(func(r *http.Request) (int, string) {
 		if r.URL.Path == "/api/tags" {
-			return http.StatusOK, `{"models":[]}`
+			return http.StatusOK, `{"models":[{"name":"qwen2.5-coder:7b"}]}`
 		}
 		return http.StatusNotFound, ""
 	})
@@ -288,8 +288,9 @@ func TestDoctorDiagnostics(t *testing.T) {
 	cfg := llmcfg.ProvidersFile{
 		Default: "local",
 		Providers: map[string]llmcfg.ProviderProfile{
-			"local":  {Kind: "ollama", Model: "qwen2.5-coder:7b", Endpoint: "http://127.0.0.1:11434"},
-			"remote": {Kind: "anthropic", Model: "claude-sonnet-4-20250514", APIKeyEnv: "ANTHROPIC_API_KEY"},
+			"local":         {Kind: "ollama", Model: "qwen2.5-coder:7b", Endpoint: "http://127.0.0.1:11434"},
+			"missing-model": {Kind: "ollama", Model: "unpulled:latest", Endpoint: "http://127.0.0.1:11434"},
+			"remote":        {Kind: "anthropic", Model: "claude-sonnet-4-20250514", APIKeyEnv: "ANTHROPIC_API_KEY"},
 		},
 	}
 
@@ -299,6 +300,14 @@ func TestDoctorDiagnostics(t *testing.T) {
 	})
 	if !okReport.Healthy || okReport.Error != "" || !okReport.LocalOnly || okReport.Kind != "ollama" {
 		t.Fatalf("unexpected healthy report: %+v", okReport)
+	}
+
+	unpulledReport := Doctor(context.Background(), cfg, BuildOptions{
+		Provider:   "missing-model",
+		HTTPClient: client,
+	})
+	if unpulledReport.Healthy || !strings.Contains(unpulledReport.Error, "unpulled:latest") {
+		t.Fatalf("unexpected unpulled model report: %+v", unpulledReport)
 	}
 
 	blockedReport := Doctor(context.Background(), cfg, BuildOptions{
