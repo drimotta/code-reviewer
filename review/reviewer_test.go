@@ -271,3 +271,194 @@ func TestReviewerPropagatesBackendError(t *testing.T) {
 		t.Fatalf("got err=%v, want %v", err, wantErr)
 	}
 }
+
+func TestReviewerExtractsJSONFromProseWrappedResponses(t *testing.T) {
+	cases := []struct {
+		name        string
+		content     string
+		wantVerdict VerdictStatus
+		wantSummary string
+	}{
+		{
+			name: "prose around json code fence with braces in strings",
+			content: "Sure! Here is my structured review:\n\n```json\n" +
+				`{"verdict":"APPROVE","summary":"Handles braces { and } plus \"{\" escaped cleanly","criteria":[],"findings":[],"feedback":""}` +
+				"\n```\n\nHope that helps!",
+			wantVerdict: VerdictApprove,
+			wantSummary: `Handles braces { and } plus "{" escaped cleanly`,
+		},
+		{
+			name: "prose around unlabeled code fence",
+			content: "Review complete:\n```\n" +
+				`{"verdict":"REQUEST_CHANGES","summary":"Fix nil check","criteria":[],"findings":[{"severity":"HIGH","message":"nil deref in map{}"}],"feedback":"Add guard"}` +
+				"\n```\nLet me know once fixed.",
+			wantVerdict: VerdictRequestChanges,
+			wantSummary: "Fix nil check",
+		},
+		{
+			name: "prose around unfenced JSON object with stray braces and escaped quotes",
+			content: `Note on {placeholder}: after checking the diff, verdict is ` +
+				`{"verdict":"APPROVE","summary":"Validates } and \"{\\\"k\\\":1}\" properly","criteria":[],"findings":[],"feedback":""}` +
+				` — all done.`,
+			wantVerdict: VerdictApprove,
+			wantSummary: `Validates } and "{\"k\":1}" properly`,
+		},
+		{
+			name: "fenced JSON with triple backticks inside suggestion string",
+			content: "Here you go:\n```json\n" +
+				`{"verdict":"REQUEST_CHANGES","summary":"Use guard","criteria":[],"findings":[{"severity":"MEDIUM","message":"Check err","suggestion":"Wrap in ` + "```go\\nif err != nil {}\\n```" + `"}],"feedback":"Handle err"}` +
+				"\n```\nDone.",
+			wantVerdict: VerdictRequestChanges,
+			wantSummary: "Use guard",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := &fakeBackend{name: "fake", model: "m1", res: Result{Content: tc.content}}
+			r, err := NewReviewer(fb)
+			if err != nil {
+				t.Fatalf("NewReviewer failed: %v", err)
+			}
+			v, err := r.Review(context.Background(), Request{Diff: Diff{Patch: "+ok\n"}})
+			if err != nil {
+				t.Fatalf("Review failed: %v", err)
+			}
+			if v.Verdict != tc.wantVerdict {
+				t.Errorf("Verdict = %q, want %q", v.Verdict, tc.wantVerdict)
+			}
+			if v.Summary != tc.wantSummary {
+				t.Errorf("Summary = %q, want %q", v.Summary, tc.wantSummary)
+			}
+		})
+	}
+}
+
+func TestReviewerRejectsEmptyOrWhitespaceSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{name: "empty summary", content: `{"verdict":"APPROVE","summary":"","criteria":[],"findings":[],"feedback":""}`},
+		{name: "whitespace-only summary", content: `{"verdict":"APPROVE","summary":"  \n\t  ","criteria":[],"findings":[],"feedback":""}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := &fakeBackend{name: "fake", res: Result{Content: tc.content}}
+			r, err := NewReviewer(fb)
+			if err != nil {
+				t.Fatalf("NewReviewer failed: %v", err)
+			}
+			if _, err := r.Review(context.Background(), Request{Diff: Diff{Patch: "+ok\n"}}); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestReviewerDeterministicConsistencyEnforcement(t *testing.T) {
+	approveJSON := `{"verdict":"APPROVE","summary":"Looks clean","criteria":[{"id":"ac-1","description":"Works","status":"PASS","evidence":"ok"}],"findings":[],"feedback":""}`
+	approveWithFailedCriterionJSON := `{"verdict":"APPROVE","summary":"Mostly fine","criteria":[{"id":"ac-2","description":"Handles nil","status":"FAIL","evidence":"missing check"}],"findings":[],"feedback":""}`
+	reqChangesJSON := `{"verdict":"REQUEST_CHANGES","summary":"Tests failed","criteria":[],"findings":[{"severity":"HIGH","message":"fix test"}],"feedback":"Fix it"}`
+
+	t.Run("downgrades APPROVE on failed verification and redacts command secrets", func(t *testing.T) {
+		fb := &fakeBackend{name: "fake", res: Result{Content: approveJSON}}
+		r, err := NewReviewer(fb)
+		if err != nil {
+			t.Fatalf("NewReviewer failed: %v", err)
+		}
+		v, err := r.Review(context.Background(), Request{
+			Diff: Diff{Patch: "+ok\n"},
+			VerificationResults: []VerificationResult{
+				{Command: "go test -token password=supersecret ./...", ExitCode: 1, Passed: false},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Review failed: %v", err)
+		}
+		if v.Verdict != VerdictRequestChanges {
+			t.Fatalf("Verdict = %q, want REQUEST_CHANGES", v.Verdict)
+		}
+		if len(v.Findings) != 1 {
+			t.Fatalf("got %d findings, want 1: %+v", len(v.Findings), v.Findings)
+		}
+		f := v.Findings[0]
+		if f.Severity != SeverityBlocker {
+			t.Errorf("Finding.Severity = %q, want %q", f.Severity, SeverityBlocker)
+		}
+		if strings.Contains(f.Message, "supersecret") {
+			t.Errorf("Finding.Message leaked secret: %q", f.Message)
+		}
+		if !strings.Contains(f.Message, "APPROVE") || !strings.Contains(f.Message, "go test") {
+			t.Errorf("Finding.Message should explain APPROVE override and failing command, got: %q", f.Message)
+		}
+	})
+
+	t.Run("downgrades APPROVE on failed criterion evaluation", func(t *testing.T) {
+		fb := &fakeBackend{name: "fake", res: Result{Content: approveWithFailedCriterionJSON}}
+		r, err := NewReviewer(fb)
+		if err != nil {
+			t.Fatalf("NewReviewer failed: %v", err)
+		}
+		v, err := r.Review(context.Background(), Request{
+			Diff: Diff{Patch: "+ok\n"},
+			VerificationResults: []VerificationResult{
+				{Command: "go test ./...", ExitCode: 0, Passed: true},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Review failed: %v", err)
+		}
+		if v.Verdict != VerdictRequestChanges {
+			t.Fatalf("Verdict = %q, want REQUEST_CHANGES", v.Verdict)
+		}
+		if len(v.Findings) != 1 || v.Findings[0].Severity != SeverityBlocker {
+			t.Fatalf("expected 1 BLOCKER finding, got: %+v", v.Findings)
+		}
+		if !strings.Contains(v.Findings[0].Message, "ac-2") {
+			t.Errorf("expected finding to reference failed criterion ac-2, got: %q", v.Findings[0].Message)
+		}
+	})
+
+	t.Run("WithStrictConsistency(false) disables override", func(t *testing.T) {
+		fb := &fakeBackend{name: "fake", res: Result{Content: approveWithFailedCriterionJSON}}
+		r, err := NewReviewer(fb, WithStrictConsistency(false))
+		if err != nil {
+			t.Fatalf("NewReviewer failed: %v", err)
+		}
+		v, err := r.Review(context.Background(), Request{
+			Diff: Diff{Patch: "+ok\n"},
+			VerificationResults: []VerificationResult{
+				{Command: "go test ./...", ExitCode: 1, Passed: false},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Review failed: %v", err)
+		}
+		if v.Verdict != VerdictApprove {
+			t.Fatalf("Verdict = %q, want APPROVE when strict consistency disabled", v.Verdict)
+		}
+		if len(v.Findings) != 0 {
+			t.Errorf("expected no synthetic findings when disabled, got: %+v", v.Findings)
+		}
+	})
+
+	t.Run("does not alter existing REQUEST_CHANGES verdict", func(t *testing.T) {
+		fb := &fakeBackend{name: "fake", res: Result{Content: reqChangesJSON}}
+		r, err := NewReviewer(fb)
+		if err != nil {
+			t.Fatalf("NewReviewer failed: %v", err)
+		}
+		v, err := r.Review(context.Background(), Request{
+			Diff: Diff{Patch: "+ok\n"},
+			VerificationResults: []VerificationResult{
+				{Command: "go test ./...", ExitCode: 1, Passed: false},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Review failed: %v", err)
+		}
+		if v.Verdict != VerdictRequestChanges || len(v.Findings) != 1 {
+			t.Fatalf("unexpected verdict/findings: %+v", v)
+		}
+	})
+}

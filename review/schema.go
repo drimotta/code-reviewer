@@ -63,6 +63,7 @@ func ReviewVerdictSchema() map[string]any {
 						"severity": map[string]any{
 							"type": "string",
 							"enum": []string{
+								string(SeverityBlocker),
 								string(SeverityCritical),
 								string(SeverityHigh),
 								string(SeverityMedium),

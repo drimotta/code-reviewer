@@ -41,8 +41,8 @@ func TestReviewVerdictSchemaStructure(t *testing.T) {
 	findingProps := findingItem["properties"].(map[string]any)
 	sevProp := findingProps["severity"].(map[string]any)
 	sevEnums, ok := sevProp["enum"].([]string)
-	if !ok || len(sevEnums) != 5 {
-		t.Fatalf("findings.severity enum = %#v, want 5 severity values", sevProp["severity"])
+	if !ok || len(sevEnums) != 6 {
+		t.Fatalf("findings.severity enum = %#v, want 6 severity values including BLOCKER", sevProp["enum"])
 	}
 
 	// Mutating the returned map must not affect subsequent calls.

@@ -154,11 +154,11 @@ func TestRunAllReportsWrongVerdictFailure(t *testing.T) {
 	if summary.AllPassed() {
 		t.Fatal("expected summary.AllPassed() == false when backend always approves")
 	}
-	if summary.Passed != 2 || summary.Failed != 2 {
-		t.Fatalf("got passed=%d failed=%d, want passed=2 failed=2", summary.Passed, summary.Failed)
+	if summary.Passed != 3 || summary.Failed != 1 {
+		t.Fatalf("got passed=%d failed=%d, want passed=3 failed=1", summary.Passed, summary.Failed)
 	}
 	for _, r := range summary.Results {
-		if r.ExpectedVerdict == review.VerdictRequestChanges {
+		if r.CaseID == "post-refactor-re-review-regression" {
 			if r.Passed {
 				t.Errorf("case %s should have failed on wrong verdict", r.CaseID)
 			}

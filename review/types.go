@@ -91,6 +91,9 @@ func ParseCriterionStatus(raw string) (CriterionStatus, error) {
 type Severity string
 
 const (
+	// SeverityBlocker denotes a deterministic policy or verification failure
+	// that unconditionally blocks approval.
+	SeverityBlocker Severity = "BLOCKER"
 	// SeverityCritical denotes a security, correctness, or data-loss defect
 	// that blocks merging.
 	SeverityCritical Severity = "CRITICAL"
@@ -108,7 +111,7 @@ const (
 // Valid reports whether s is one of the canonical Severity values.
 func (s Severity) Valid() bool {
 	switch s {
-	case SeverityCritical, SeverityHigh, SeverityMedium, SeverityLow, SeverityNit:
+	case SeverityBlocker, SeverityCritical, SeverityHigh, SeverityMedium, SeverityLow, SeverityNit:
 		return true
 	default:
 		return false
@@ -120,7 +123,7 @@ func (s Severity) Valid() bool {
 func ParseSeverity(raw string) (Severity, error) {
 	v := Severity(strings.ToUpper(strings.TrimSpace(raw)))
 	if !v.Valid() {
-		return "", fmt.Errorf("invalid severity %q (expected CRITICAL, HIGH, MEDIUM, LOW, or NIT)", raw)
+		return "", fmt.Errorf("invalid severity %q (expected BLOCKER, CRITICAL, HIGH, MEDIUM, LOW, or NIT)", raw)
 	}
 	return v, nil
 }

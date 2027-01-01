@@ -163,8 +163,8 @@ func TestExitsNonZeroWhenEvalFailsAndPrintsReport(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
 		t.Fatalf("expected valid JSON report even on failure: %v\n%s", err, stdout.String())
 	}
-	if summary.AllPassed() || summary.Failed != 2 {
-		t.Errorf("expected 2 failures, got: %+v", summary)
+	if summary.AllPassed() || summary.Failed != 1 {
+		t.Errorf("expected 1 failure, got: %+v", summary)
 	}
 }
 
