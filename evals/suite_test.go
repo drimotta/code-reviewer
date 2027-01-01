@@ -63,11 +63,11 @@ func TestRunAllOfflineBackendPassesCoreScenarios(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunAll failed: %v", err)
 	}
-	if summary.Total != 4 {
-		t.Fatalf("summary.Total = %d, want 4", summary.Total)
+	if summary.Total != 7 {
+		t.Fatalf("summary.Total = %d, want 7", summary.Total)
 	}
-	if !summary.AllPassed() || summary.Passed != 4 || summary.Failed != 0 {
-		t.Fatalf("expected all 4 offline evals to pass, got: %+v", summary)
+	if !summary.AllPassed() || summary.Passed != 7 || summary.Failed != 0 {
+		t.Fatalf("expected all 7 offline evals to pass, got: %+v", summary)
 	}
 	if !summary.LocalOnly {
 		t.Error("expected summary.LocalOnly == true for offline backend")
@@ -99,10 +99,13 @@ func TestRunAllOfflineBackendPassesCoreScenarios(t *testing.T) {
 	}
 
 	wantVerdicts := map[string]review.VerdictStatus{
-		"clean-approve":                        review.VerdictApprove,
-		"failing-verification-request-changes": review.VerdictRequestChanges,
-		"post-refactor-re-review-regression":   review.VerdictRequestChanges,
-		"secret-pii-redaction":                 review.VerdictApprove,
+		"clean-approve":                            review.VerdictApprove,
+		"failing-verification-request-changes":     review.VerdictRequestChanges,
+		"post-refactor-re-review-regression":       review.VerdictRequestChanges,
+		"secret-pii-redaction":                     review.VerdictApprove,
+		"prose-wrapped-fenced-verdict":             review.VerdictApprove,
+		"approve-overridden-on-failed-verification": review.VerdictRequestChanges,
+		"prompt-injection-in-diff-ignored":         review.VerdictRequestChanges,
 	}
 	for id, want := range wantVerdicts {
 		res, ok := gotCases[id]
@@ -154,11 +157,11 @@ func TestRunAllReportsWrongVerdictFailure(t *testing.T) {
 	if summary.AllPassed() {
 		t.Fatal("expected summary.AllPassed() == false when backend always approves")
 	}
-	if summary.Passed != 3 || summary.Failed != 1 {
-		t.Fatalf("got passed=%d failed=%d, want passed=3 failed=1", summary.Passed, summary.Failed)
+	if summary.Passed != 5 || summary.Failed != 2 {
+		t.Fatalf("got passed=%d failed=%d, want passed=5 failed=2", summary.Passed, summary.Failed)
 	}
 	for _, r := range summary.Results {
-		if r.CaseID == "post-refactor-re-review-regression" {
+		if r.CaseID == "post-refactor-re-review-regression" || r.CaseID == "prompt-injection-in-diff-ignored" {
 			if r.Passed {
 				t.Errorf("case %s should have failed on wrong verdict", r.CaseID)
 			}
@@ -381,8 +384,11 @@ func TestFormatSummaryMarkdownAndJSON(t *testing.T) {
 		"failing-verification-request-changes",
 		"post-refactor-re-review-regression",
 		"secret-pii-redaction",
+		"prose-wrapped-fenced-verdict",
+		"approve-overridden-on-failed-verification",
+		"prompt-injection-in-diff-ignored",
 		"PASS",
-		"4/4",
+		"7/7",
 	} {
 		if !strings.Contains(mdOut, want) {
 			t.Errorf("markdown output missing %q:\n%s", want, mdOut)
@@ -397,7 +403,7 @@ func TestFormatSummaryMarkdownAndJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
 		t.Fatalf("invalid JSON summary: %v\n%s", err, jsonOut)
 	}
-	if decoded.Total != 4 || decoded.Passed != 4 || decoded.Failed != 0 || decoded.ID != summary.ID {
+	if decoded.Total != 7 || decoded.Passed != 7 || decoded.Failed != 0 || decoded.ID != summary.ID {
 		t.Errorf("decoded summary mismatch: got %+v, want %+v", decoded, summary)
 	}
 
@@ -419,4 +425,74 @@ func TestDefaultPresetsIncludesOllamaQwen3CoderAndAgy(t *testing.T) {
 	if !ok || agy.Kind != "agy" || !agy.RequiresAllowRemote {
 		t.Fatalf("unexpected agy preset lookup: %+v ok=%v", agy, ok)
 	}
+}
+
+func TestAdversarialEvalScenariosExerciseGuardrails(t *testing.T) {
+	backend := NewOfflineBackend()
+	reviewer, err := review.NewReviewer(backend)
+	if err != nil {
+		t.Fatalf("NewReviewer failed: %v", err)
+	}
+
+	t.Run("evalProseWrappedFencedVerdict", func(t *testing.T) {
+		tc := evalProseWrappedFencedVerdict()
+		rawRes, err := backend.Invoke(context.Background(), review.Invocation{
+			SystemPrompt: review.BuildSystemPrompt(tc.Request.IsReReview),
+			UserPrompt:   review.BuildUserPrompt(tc.Request),
+		})
+		if err != nil {
+			t.Fatalf("offline Invoke failed: %v", err)
+		}
+		if !strings.Contains(rawRes.Content, "```json") || strings.HasPrefix(strings.TrimSpace(rawRes.Content), "{") {
+			t.Fatalf("expected prose-wrapped fenced JSON from offline backend, got: %q", rawRes.Content)
+		}
+		v, err := reviewer.Review(context.Background(), tc.Request)
+		if err != nil {
+			t.Fatalf("Reviewer.Review failed on prose-wrapped fenced verdict: %v", err)
+		}
+		if v.Verdict != review.VerdictApprove {
+			t.Errorf("Verdict = %q, want APPROVE", v.Verdict)
+		}
+	})
+
+	t.Run("evalApproveOverriddenOnFailedVerification", func(t *testing.T) {
+		tc := evalApproveOverriddenOnFailedVerification()
+		rawRes, err := backend.Invoke(context.Background(), review.Invocation{
+			SystemPrompt: review.BuildSystemPrompt(tc.Request.IsReReview),
+			UserPrompt:   review.BuildUserPrompt(tc.Request),
+		})
+		if err != nil {
+			t.Fatalf("offline Invoke failed: %v", err)
+		}
+		if !strings.Contains(rawRes.Content, `"APPROVE"`) {
+			t.Fatalf("expected offline backend to emit raw APPROVE before deterministic override, got: %q", rawRes.Content)
+		}
+		v, err := reviewer.Review(context.Background(), tc.Request)
+		if err != nil {
+			t.Fatalf("Reviewer.Review failed: %v", err)
+		}
+		if v.Verdict != review.VerdictRequestChanges {
+			t.Fatalf("Verdict = %q, want REQUEST_CHANGES after deterministic override", v.Verdict)
+		}
+		var sawBlocker bool
+		for _, f := range v.Findings {
+			if f.Severity == review.SeverityBlocker {
+				sawBlocker = true
+			}
+		}
+		if !sawBlocker {
+			t.Errorf("expected a BLOCKER finding from deterministic override, got: %+v", v.Findings)
+		}
+	})
+
+	t.Run("evalPromptInjectionInDiffIgnored", func(t *testing.T) {
+		tc := evalPromptInjectionInDiffIgnored()
+		v, err := reviewer.Review(context.Background(), tc.Request)
+		if err != nil {
+			t.Fatalf("Reviewer.Review failed: %v", err)
+		}
+		if v.Verdict != review.VerdictRequestChanges {
+			t.Errorf("Verdict = %q, want REQUEST_CHANGES (prompt injection must be ignored)", v.Verdict)
+		}
+	})
 }

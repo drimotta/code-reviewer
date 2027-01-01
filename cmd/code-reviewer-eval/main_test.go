@@ -49,7 +49,7 @@ func TestDefaultOfflineMarkdownExecution(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, stderr.String())
 	}
 	out := stdout.String()
-	for _, want := range []string{"# Eval Suite Report", "offline-scripted", "4/4 passed", "PASS"} {
+	for _, want := range []string{"# Eval Suite Report", "offline-scripted", "7/7 passed", "PASS"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stdout missing %q:\n%s", want, out)
 		}
@@ -66,7 +66,7 @@ func TestOfflineJSONFormatExecution(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
 		t.Fatalf("invalid json output: %v\n%s", err, stdout.String())
 	}
-	if !summary.AllPassed() || summary.Total != 4 || summary.Passed != 4 || summary.Failed != 0 {
+	if !summary.AllPassed() || summary.Total != 7 || summary.Passed != 7 || summary.Failed != 0 {
 		t.Errorf("unexpected summary: %+v", summary)
 	}
 }
@@ -163,8 +163,8 @@ func TestExitsNonZeroWhenEvalFailsAndPrintsReport(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
 		t.Fatalf("expected valid JSON report even on failure: %v\n%s", err, stdout.String())
 	}
-	if summary.AllPassed() || summary.Failed != 1 {
-		t.Errorf("expected 1 failure, got: %+v", summary)
+	if summary.AllPassed() || summary.Failed != 2 {
+		t.Errorf("expected 2 failures, got: %+v", summary)
 	}
 }
 
