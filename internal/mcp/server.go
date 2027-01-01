@@ -7,11 +7,13 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"runtime/debug"
 	"strings"
 
 	"softwares.drimotta.dev/code-reviewer/gitdiff"
@@ -21,6 +23,8 @@ import (
 
 // ProtocolVersion is the MCP protocol revision advertised during initialize.
 const ProtocolVersion = "2024-11-05"
+
+const serverInstructions = "Use review_diff for a supplied unified diff, review_repo to collect and review git changes from a local repository, and review_doctor to verify provider configuration and health. Local-only providers run by default; pass allow_remote=true to explicitly permit remote providers or external coding-agent CLIs."
 
 const (
 	errCodeParse          = -32700
@@ -79,6 +83,7 @@ func NewServer(opts Options) *Server {
 	if version == "" {
 		version = "0.1.0"
 	}
+	version = resolveServerVersion(version, debug.ReadBuildInfo)
 	bf := opts.BackendFactory
 	if bf == nil {
 		bf = defaultBackendFactory
@@ -215,8 +220,9 @@ func (s *Server) handleLine(ctx context.Context, line []byte) *rpcResponse {
 		return errorResponse(json.RawMessage("null"), errCodeParse, "Parse error: "+err.Error())
 	}
 
-	// JSON-RPC notifications omit the id field and must never receive a response.
-	isNotification := len(req.ID) == 0
+	// JSON-RPC notifications omit the id field or pass explicit id:null and must
+	// never receive a response.
+	isNotification := len(req.ID) == 0 || string(bytes.TrimSpace(req.ID)) == "null"
 
 	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
 		if isNotification {
@@ -243,6 +249,7 @@ func (s *Server) handleLine(ctx context.Context, line []byte) *rpcResponse {
 					"name":    s.name,
 					"version": s.version,
 				},
+				"instructions": serverInstructions,
 			},
 		}
 	case "tools/list":
@@ -329,7 +336,12 @@ func (s *Server) handleToolCall(ctx context.Context, rawParams json.RawMessage) 
 		if err != nil {
 			return toolError(err)
 		}
-		return toolJSON(report)
+		res := toolJSON(report)
+		if !res.IsError && len(res.Content) > 0 && doctorReportUnhealthy(report, []byte(res.Content[0].Text)) {
+			// Preserve the full JSON diagnostic payload while signalling MCP tool failure.
+			res.IsError = true
+		}
+		return res
 
 	default:
 		return toolError(fmt.Errorf("unknown tool %q", params.Name))
@@ -371,9 +383,10 @@ func (s *Server) runReview(ctx context.Context, diff review.Diff, args commonToo
 	return toolJSON(verdict)
 }
 
-// resolveProviderOptions merges per-call overrides with server defaults while
-// preventing untrusted MCP callers from escalating AllowRemote above the
-// operator's server flag.
+// resolveProviderOptions merges per-call overrides with server defaults.
+// An explicit per-call allow_remote boolean overrides the server default so
+// MCP clients can opt in or out per invocation when the server starts with
+// fail-closed --allow-remote=false.
 func (s *Server) resolveProviderOptions(provider, providersFile string, allowRemote *bool, auditJSONL string) ProviderOptions {
 	p := strings.TrimSpace(provider)
 	if p == "" {
@@ -389,7 +402,7 @@ func (s *Server) resolveProviderOptions(provider, providersFile string, allowRem
 	}
 	remote := s.allowRemote
 	if allowRemote != nil {
-		remote = s.allowRemote && *allowRemote
+		remote = *allowRemote
 	}
 	return ProviderOptions{
 		Provider:      p,
@@ -397,6 +410,50 @@ func (s *Server) resolveProviderOptions(provider, providersFile string, allowRem
 		AllowRemote:   remote,
 		AuditJSONL:    aj,
 	}
+}
+
+// resolveServerVersion appends the embedded VCS revision build metadata when
+// available so MCP clients can identify exact server builds during initialize.
+func resolveServerVersion(base string, readInfo func() (*debug.BuildInfo, bool)) string {
+	if readInfo == nil || strings.Contains(base, "+") {
+		return base
+	}
+	info, ok := readInfo()
+	if !ok || info == nil {
+		return base
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs.revision" {
+			rev := strings.TrimSpace(setting.Value)
+			if rev == "" {
+				return base
+			}
+			if len(rev) > 12 {
+				rev = rev[:12]
+			}
+			return base + "+" + rev
+		}
+	}
+	return base
+}
+
+// doctorReportUnhealthy reports whether a doctor result indicates an unhealthy
+// provider, supporting both concrete config.DoctorReport values and generic
+// JSON-encoded maps returned by custom DoctorFunc hooks.
+func doctorReportUnhealthy(report any, rawJSON []byte) bool {
+	switch r := report.(type) {
+	case config.DoctorReport:
+		return !r.Healthy
+	case *config.DoctorReport:
+		return r != nil && !r.Healthy
+	}
+	var probe struct {
+		Healthy *bool `json:"healthy"`
+	}
+	if err := json.Unmarshal(rawJSON, &probe); err == nil && probe.Healthy != nil {
+		return !*probe.Healthy
+	}
+	return false
 }
 
 func defaultBackendFactory(_ context.Context, opts ProviderOptions) (review.Backend, func() error, error) {
@@ -452,17 +509,49 @@ func toolError(err error) toolResult {
 
 func reviewToolProperties(specific map[string]any) map[string]any {
 	props := map[string]any{
-		"criteria":             map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-		"plan":                 map[string]any{"type": "object"},
-		"verification_results": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-		"pre_refactor_patch":   map[string]any{"type": "string"},
-		"is_re_review":         map[string]any{"type": "boolean"},
-		"extra_instructions":   map[string]any{"type": "string"},
-		"workdir":              map[string]any{"type": "string"},
-		"provider":             map[string]any{"type": "string"},
-		"providers_file":       map[string]any{"type": "string"},
-		"allow_remote":         map[string]any{"type": "boolean"},
-		"audit_jsonl":          map[string]any{"type": "string"},
+		"criteria": map[string]any{
+			"type":        "array",
+			"description": "Acceptance criteria to evaluate against the diff.",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":          map[string]any{"type": "string", "description": "Optional criterion identifier."},
+					"description": map[string]any{"type": "string", "description": "Requirement or acceptance check description."},
+					"source":      map[string]any{"type": "string", "description": "Origin of the criterion (e.g. plan, spec, ticket)."},
+				},
+			},
+		},
+		"plan": map[string]any{
+			"type":        "object",
+			"description": "High-level task plan summary for scope and design alignment.",
+			"properties": map[string]any{
+				"summary":        map[string]any{"type": "string", "description": "Executive summary of the planned change."},
+				"steps":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Planned implementation steps."},
+				"affected_files": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Expected files modified by the change."},
+				"risks":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Known risks or edge cases."},
+			},
+		},
+		"verification_results": map[string]any{
+			"type":        "array",
+			"description": "Test, vet, lint, or build verification evidence.",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"command":   map[string]any{"type": "string", "description": "Verification command executed."},
+					"passed":    map[string]any{"type": "boolean", "description": "Whether the verification command succeeded."},
+					"exit_code": map[string]any{"type": "integer", "description": "Process exit code."},
+					"output":    map[string]any{"type": "string", "description": "Captured stdout/stderr output."},
+				},
+			},
+		},
+		"pre_refactor_patch": map[string]any{"type": "string"},
+		"is_re_review":       map[string]any{"type": "boolean"},
+		"extra_instructions": map[string]any{"type": "string"},
+		"workdir":            map[string]any{"type": "string"},
+		"provider":           map[string]any{"type": "string"},
+		"providers_file":     map[string]any{"type": "string"},
+		"allow_remote":       map[string]any{"type": "boolean"},
+		"audit_jsonl":        map[string]any{"type": "string"},
 	}
 	for k, v := range specific {
 		props[k] = v

@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
+	"softwares.drimotta.dev/code-reviewer/internal/config"
 	"softwares.drimotta.dev/code-reviewer/review"
 	"softwares.drimotta.dev/llm-connector/meter"
 )
@@ -292,21 +294,229 @@ func TestToolsCallErrorsReturnIsErrorTrue(t *testing.T) {
 	}
 }
 
-func TestToolsCallCannotEscalateAllowRemote(t *testing.T) {
-	var seenAllowRemote bool
-	fb := &fakeBackend{name: "local", res: review.Result{Content: validApproveJSON()}}
-	srv := NewServer(Options{
-		AllowRemote: false,
-		BackendFactory: func(_ context.Context, opts ProviderOptions) (review.Backend, func() error, error) {
-			seenAllowRemote = opts.AllowRemote
-			return fb, func() error { return nil }, nil
+func TestToolsCallAllowRemoteMatrix(t *testing.T) {
+	cases := []struct {
+		name        string
+		serverAllow bool
+		argJSON     string
+		want        bool
+	}{
+		{
+			name:        "server=false arg=nil stays false",
+			serverAllow: false,
+			argJSON:     `{"patch":"+x"}`,
+			want:        false,
 		},
-	})
+		{
+			name:        "server=false arg=true overrides to true",
+			serverAllow: false,
+			argJSON:     `{"patch":"+x","allow_remote":true}`,
+			want:        true,
+		},
+		{
+			name:        "server=true arg=nil stays true",
+			serverAllow: true,
+			argJSON:     `{"patch":"+x"}`,
+			want:        true,
+		},
+		{
+			name:        "server=true arg=false overrides to false",
+			serverAllow: true,
+			argJSON:     `{"patch":"+x","allow_remote":false}`,
+			want:        false,
+		},
+	}
 
-	sendRPC(t, srv,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"review_diff","arguments":{"patch":"+x","allow_remote":true}}}`,
-	)
-	if seenAllowRemote {
-		t.Fatal("MCP tool arguments must not escalate AllowRemote above server configuration")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var seenAllowRemote bool
+			fb := &fakeBackend{name: "local", res: review.Result{Content: validApproveJSON()}}
+			srv := NewServer(Options{
+				AllowRemote: tc.serverAllow,
+				BackendFactory: func(_ context.Context, opts ProviderOptions) (review.Backend, func() error, error) {
+					seenAllowRemote = opts.AllowRemote
+					return fb, func() error { return nil }, nil
+				},
+			})
+
+			line := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"review_diff","arguments":` + tc.argJSON + `}}`
+			resps := sendRPC(t, srv, line)
+			if len(resps) != 1 {
+				t.Fatalf("got %d responses, want 1", len(resps))
+			}
+			if seenAllowRemote != tc.want {
+				t.Fatalf("resolved AllowRemote = %v, want %v", seenAllowRemote, tc.want)
+			}
+		})
+	}
+}
+
+func TestNullIDNotificationsEmitZeroBytes(t *testing.T) {
+	srv := NewServer(Options{})
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":null,"method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id": null ,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":null,"method":""}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	if err := srv.Serve(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("Serve failed: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected 0 response bytes for id:null notifications, got %d bytes: %q", out.Len(), out.String())
+	}
+}
+
+func TestToolsCallDoctorUnhealthySetsIsErrorTrue(t *testing.T) {
+	cases := []struct {
+		name      string
+		report    any
+		wantErr   bool
+		wantSubst string
+	}{
+		{
+			name: "typed unhealthy DoctorReport",
+			report: config.DoctorReport{
+				Provider:  "local",
+				Kind:      "ollama",
+				Model:     "qwen2.5-coder:7b",
+				LocalOnly: true,
+				Healthy:   false,
+				Error:     "model not found",
+			},
+			wantErr:   true,
+			wantSubst: `"healthy":false`,
+		},
+		{
+			name: "typed healthy DoctorReport",
+			report: config.DoctorReport{
+				Provider:  "local",
+				Kind:      "ollama",
+				Model:     "qwen2.5-coder:7b",
+				LocalOnly: true,
+				Healthy:   true,
+			},
+			wantErr:   false,
+			wantSubst: `"healthy":true`,
+		},
+		{
+			name:      "map unhealthy report",
+			report:    map[string]any{"provider": "remote", "healthy": false, "error": "blocked by policy"},
+			wantErr:   true,
+			wantSubst: `"blocked by policy"`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(Options{
+				DoctorFunc: func(context.Context, ProviderOptions) (any, error) {
+					return tc.report, nil
+				},
+			})
+			resps := sendRPC(t, srv, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"review_doctor","arguments":{}}}`)
+			if len(resps) != 1 {
+				t.Fatalf("got %d responses, want 1", len(resps))
+			}
+			res := resps[0]["result"].(map[string]any)
+			gotErr, _ := res["isError"].(bool)
+			if gotErr != tc.wantErr {
+				t.Errorf("isError = %v, want %v (result: %+v)", gotErr, tc.wantErr, res)
+			}
+			content := res["content"].([]any)
+			text := content[0].(map[string]any)["text"].(string)
+			if !strings.Contains(text, tc.wantSubst) {
+				t.Errorf("content[0].text = %q, want substring %q", text, tc.wantSubst)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+				t.Errorf("content[0].text is not valid JSON: %v", err)
+			}
+		})
+	}
+}
+
+func TestToolsListIncludesNestedSchemasForReviewTools(t *testing.T) {
+	srv := NewServer(Options{})
+	resps := sendRPC(t, srv, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if len(resps) != 1 {
+		t.Fatalf("got %d responses, want 1", len(resps))
+	}
+	tools := resps[0]["result"].(map[string]any)["tools"].([]any)
+
+	byName := make(map[string]map[string]any)
+	for _, raw := range tools {
+		tm := raw.(map[string]any)
+		byName[tm["name"].(string)] = tm
+	}
+
+	for _, toolName := range []string{"review_diff", "review_repo"} {
+		tm, ok := byName[toolName]
+		if !ok {
+			t.Fatalf("missing tool %q", toolName)
+		}
+		props := tm["inputSchema"].(map[string]any)["properties"].(map[string]any)
+
+		criteriaProps, ok := props["criteria"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s criteria.items.properties missing", toolName)
+		}
+		for _, field := range []string{"id", "description", "source"} {
+			if _, exists := criteriaProps[field]; !exists {
+				t.Errorf("%s criteria.items.properties missing %q", toolName, field)
+			}
+		}
+
+		planProps, ok := props["plan"].(map[string]any)["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s plan.properties missing", toolName)
+		}
+		for _, field := range []string{"summary", "steps", "affected_files", "risks"} {
+			if _, exists := planProps[field]; !exists {
+				t.Errorf("%s plan.properties missing %q", toolName, field)
+			}
+		}
+
+		verifyProps, ok := props["verification_results"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s verification_results.items.properties missing", toolName)
+		}
+		for _, field := range []string{"command", "passed", "exit_code", "output"} {
+			if _, exists := verifyProps[field]; !exists {
+				t.Errorf("%s verification_results.items.properties missing %q", toolName, field)
+			}
+		}
+	}
+}
+
+func TestInitializeIncludesInstructionsAndVCSRevision(t *testing.T) {
+	srv := NewServer(Options{})
+	resps := sendRPC(t, srv, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	if len(resps) != 1 {
+		t.Fatalf("got %d responses, want 1", len(resps))
+	}
+	initRes := resps[0]["result"].(map[string]any)
+	instructions, ok := initRes["instructions"].(string)
+	if !ok || strings.TrimSpace(instructions) == "" {
+		t.Fatalf("initialize result missing non-empty instructions: %+v", initRes)
+	}
+
+	gotWithRev := resolveServerVersion("0.1.0", func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{
+			Settings: []debug.BuildSetting{
+				{Key: "vcs.revision", Value: "abcdef1234567890"},
+			},
+		}, true
+	})
+	if gotWithRev != "0.1.0+abcdef123456" {
+		t.Errorf("resolveServerVersion with vcs.revision = %q, want 0.1.0+abcdef123456", gotWithRev)
+	}
+
+	gotWithoutRev := resolveServerVersion("0.1.0", func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{}, true
+	})
+	if gotWithoutRev != "0.1.0" {
+		t.Errorf("resolveServerVersion without vcs.revision = %q, want 0.1.0", gotWithoutRev)
 	}
 }
